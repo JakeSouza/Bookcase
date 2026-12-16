@@ -30,7 +30,12 @@ const VOLUMES_URL = "https://www.googleapis.com/books/v1/volumes";
  * "something's actually broken."
  */
 export async function searchGoogleBooks(title, author = "") {
-  const q = `intitle:${title}${author ? `+inauthor:${author}` : ""}`;
+  // Separate the operators with a space, not a "+": URLSearchParams
+  // percent-encodes a literal "+" as %2B, which arrives at Google as a
+  // plus character rather than the term separator the API's examples
+  // rely on. A space encodes to the conventional "+"-as-space instead,
+  // so both operators are actually applied.
+  const q = `intitle:${title}${author ? ` inauthor:${author}` : ""}`;
   const params = new URLSearchParams({ q, maxResults: "1" });
   if (GOOGLE_BOOKS_API_KEY && GOOGLE_BOOKS_API_KEY !== "YOUR_GOOGLE_BOOKS_API_KEY") {
     params.set("key", GOOGLE_BOOKS_API_KEY);

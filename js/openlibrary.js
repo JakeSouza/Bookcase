@@ -7,17 +7,23 @@ const SEARCH_URL = "https://openlibrary.org/search.json";
 const WORKS_URL = "https://openlibrary.org/works";
 const COVERS_URL = "https://covers.openlibrary.org/b/id";
 
+// The search index has no bare "series" field — the work-level series
+// fields are series_key / series_name / series_position, so requesting
+// "series" silently came back empty for every result.
+const SEARCH_FIELDS =
+  "key,title,author_name,cover_i,first_publish_year,subject,series_name,number_of_pages_median";
+
 /**
- * Search OpenLibrary for a book by title (and optionally author).
- * Returns a normalized list of candidate matches.
+ * One request to the search endpoint, normalized into candidate matches.
  */
-export async function searchBooks(title, author = "", limit = 5) {
+async function fetchSearchResults({ title, author, q, limit }) {
   const params = new URLSearchParams({
-    title,
     limit: String(limit),
-    fields: "key,title,author_name,cover_i,first_publish_year,subject,series,number_of_pages_median"
+    fields: SEARCH_FIELDS
   });
+  if (title) params.set("title", title);
   if (author) params.set("author", author);
+  if (q) params.set("q", q);
 
   const res = await fetch(`${SEARCH_URL}?${params.toString()}`);
   if (!res.ok) throw new Error(`OpenLibrary search failed: ${res.status}`);
@@ -30,11 +36,59 @@ export async function searchBooks(title, author = "", limit = 5) {
     coverId: doc.cover_i || null,
     firstPublishYear: doc.first_publish_year || null,
     subjects: (doc.subject || []).slice(0, 12),
-    series: (doc.series && doc.series[0]) || null,
+    series: (doc.series_name && doc.series_name[0]) || null,
     // Median page count across the work's editions — stored on the
     // book when Google Books doesn't provide one.
     pages: doc.number_of_pages_median || null
   }));
+}
+
+/**
+ * Search OpenLibrary for a book by title (and optionally author).
+ * Returns a normalized list of candidate matches.
+ *
+ * The fielded title+author query is precise but brittle: OpenLibrary
+ * ANDs those clauses together server-side, so a subtitle variant, an
+ * author the catalog spells differently (initials, "Last, First"), or
+ * a series suffix glued onto the title returns zero rows for a book
+ * the catalog definitely has — which read as "No matches found." When
+ * a strict query comes back empty, fall back to the relevance query
+ * OpenLibrary's own site search uses (q=), first with the author's
+ * name folded in, then with the title alone. A query that hits is
+ * always preferred over a broader one; only an empty strict search
+ * triggers the fallbacks.
+ */
+export async function searchBooks(title, author = "", limit = 5) {
+  const attempts = [
+    () => fetchSearchResults({ title, author, limit }),
+    () => fetchSearchResults({ q: [title, author].filter(Boolean).join(" "), limit }),
+    () => fetchSearchResults({ q: title, limit })
+  ];
+
+  const seen = new Set();
+  const merged = [];
+  let lastError = null;
+  for (const attempt of attempts) {
+    let rows;
+    try {
+      rows = await attempt();
+    } catch (err) {
+      lastError = err;
+      continue;
+    }
+    for (const row of rows) {
+      if (row.workKey) {
+        if (seen.has(row.workKey)) continue;
+        seen.add(row.workKey);
+      }
+      merged.push(row);
+    }
+    if (merged.length) return merged.slice(0, limit);
+  }
+  // Surface a failure only when nothing was found anywhere — a flaky
+  // first attempt shouldn't mask results the fallbacks picked up.
+  if (!merged.length && lastError) throw lastError;
+  return merged.slice(0, limit);
 }
 
 /**
