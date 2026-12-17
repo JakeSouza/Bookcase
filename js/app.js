@@ -739,6 +739,7 @@ function openBookCard(id) {
   // "Total pages" field then fills itself in.
   maybeBackfillPageCount(book);
 
+  document.getElementById("bc-cover").src = resolveCoverUrl(book, "L");
   document.getElementById("bc-cover").alt = `Cover of ${book.title}`;
   document.getElementById("bc-series").textContent = book.series
     ? `${book.series}${book.seriesPosition ? " · Book " + book.seriesPosition : ""}`
