@@ -264,7 +264,7 @@ onSnapshot(
 function renderStats() {
   const read = allBooks.filter((b) => b.status === "read");
   const tbr = allBooks.filter((b) => b.status === "to-read");
-  const reading = allBooks.find((b) => b.status === "reading");
+  const reading = allBooks.filter((b) => b.status === "reading");
   const rated = read.map((b) => toNum(b.rating)).filter((r) => r !== null);
   const avg = rated.length ? rated.reduce((acc, r) => acc + r, 0) / rated.length : null;
   const authors = new Set(read.map((b) => b.author)).size;
@@ -285,11 +285,13 @@ function renderStats() {
 
   const sub = document.getElementById("greeting-sub");
   if (sub) {
-    if (reading) {
-      const pct = bookProgress(reading);
+    if (reading.length === 1) {
+      const pct = bookProgress(reading[0]);
       sub.textContent = pct >= 100
-        ? "Almost done with \u201C" + reading.title + "\u201D\u2014 mark it finished to rate it."
-        : "You\u2019re " + pct + "% into \u201C" + reading.title + "\u201D.";
+        ? "Almost done with \u201C" + reading[0].title + "\u201D\u2014 mark it finished to rate it."
+        : "You\u2019re " + pct + "% into \u201C" + reading[0].title + "\u201D.";
+    } else if (reading.length > 1) {
+      sub.textContent = reading.length + " books on the nightstand right now \u2014 swipe through them above.";
     } else {
       sub.textContent = "Nothing on the nightstand \u2014 pick something from the queue.";
     }
@@ -325,17 +327,10 @@ function renderAll() {
 })();
 
 // ------------------------------------------------------------
-// Panel 1 — Currently Reading
+// Panel 1 — Currently Reading (one book, or several, swipeable)
 // ------------------------------------------------------------
-function renderCurrentlyReading() {
-  const container = document.getElementById("reading-content");
-  const book = allBooks.find((b) => b.status === "reading");
-
-  if (!book) {
-    container.innerHTML = '<div class="reading-empty"><p>Nothing on the nightstand right now.</p></div>';
-    return;
-  }
-
+function readingSlideHtml(book, idx) {
+  const sfx = "-" + idx;
   const progress = bookProgress(book);
   const pageCount = toNum(book.pageCount);
   const pagesRead = toNum(book.pagesRead);
@@ -349,16 +344,16 @@ function renderCurrentlyReading() {
 
   const progressControl = isAdmin
     ? '<div class="reading-pages-controls">' +
-        '<label class="pages-field">Pages read<input type="number" id="pages-read-input" min="0" step="1" value="' + (pagesRead ?? 0) + '"></label>' +
+        '<label class="pages-field">Pages read<input type="number" id="pages-read-input' + sfx + '" min="0" step="1" value="' + (pagesRead ?? 0) + '"></label>' +
         '<span class="pages-of">of</span>' +
-        '<label class="pages-field">Total pages<input type="number" id="page-count-input" min="0" step="1" value="' + (pageCount ?? "") + '" placeholder="—"></label>' +
+        '<label class="pages-field">Total pages<input type="number" id="page-count-input' + sfx + '" min="0" step="1" value="' + (pageCount ?? "") + '" placeholder="—"></label>' +
       "</div>"
     : '<div class="reading-progress-track"><div class="reading-progress-fill" style="width:' + progress + '%"></div></div>';
 
-  container.innerHTML =
+  return (
     '<div class="hero-grid">' +
-      '<div class="reading-cover-wrap" id="reading-cover-wrap" tabindex="0" role="button">' +
-        '<img class="reading-cover" id="reading-cover-img" loading="lazy" decoding="async" src="' + resolveCoverUrl(book, "L") + '" alt="Cover of ' + escapeHtml(book.title) + '">' +
+      '<div class="reading-cover-wrap" id="reading-cover-wrap' + sfx + '" tabindex="0" role="button">' +
+        '<img class="reading-cover" id="reading-cover-img' + sfx + '" loading="lazy" decoding="async" src="' + resolveCoverUrl(book, "L") + '" alt="Cover of ' + escapeHtml(book.title) + '">' +
       "</div>" +
       '<div class="hero-info">' +
         '<p class="kicker">Reading now</p>' +
@@ -368,88 +363,176 @@ function renderCurrentlyReading() {
         blurb +
         '<div class="reading-progress-row">' +
           progressControl +
-          '<div class="reading-progress-label">' + progress + "% through" + (pageCount ? " · page " + (pagesRead ?? 0) + " of " + pageCount : "") + "</div>" +
+          '<div class="reading-progress-label" id="reading-progress-label' + sfx + '">' + progress + "% through" + (pageCount ? " · page " + (pagesRead ?? 0) + " of " + pageCount : "") + "</div>" +
         "</div>" +
         (velocity
           ? '<div class="reading-velocity">Pace: about <strong>' + Math.round(velocity.pagesPerDay) + " pages a day</strong> — on track to finish around " + predictedFinishLabel(book, velocity) + ".</div>"
           : "") +
-        (isAdmin ? '<button class="stamp-button-ghost" id="mark-finished-btn" style="margin-top:20px;">Mark as finished</button>' : "") +
+        (isAdmin ? '<button class="stamp-button-ghost" id="mark-finished-btn' + sfx + '" style="margin-top:20px;">Mark as finished</button>' : "") +
       "</div>" +
-      '<div class="hero-ring" style="--pct:' + progress + '">' +
+      '<div class="hero-ring" id="hero-ring' + sfx + '" style="--pct:' + progress + '">' +
         '<div class="hero-ring-inner">' +
           '<span class="hero-ring-num">' + progress + "%</span>" +
           '<span class="hero-ring-sub">complete</span>' +
         "</div>" +
       "</div>" +
-    "</div>";
+    "</div>"
+  );
+}
 
-  const coverWrap = document.getElementById("reading-cover-wrap");
+// Per-slide event wiring. Every id is suffixed with the slide index so any
+// number of simultaneously-reading books can coexist in the DOM.
+function wireReadingSlide(book, idx) {
+  const sfx = "-" + idx;
+  const coverWrap = document.getElementById("reading-cover-wrap" + sfx);
   coverWrap.addEventListener("click", () => openBookCard(book.id));
   coverWrap.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") openBookCard(book.id);
   });
 
-  if (isAdmin) {
-    const pagesInput = document.getElementById("pages-read-input");
-    const countInput = document.getElementById("page-count-input");
-    const label = container.querySelector(".reading-progress-label");
-    const updateLive = () => {
-      const total = parseInt(countInput.value, 10);
-      const read = parseInt(pagesInput.value, 10) || 0;
-      const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((read / total) * 100))) : 0;
-      label.textContent = total > 0 ? pct + "% through · page " + read + " of " + total : read + " pages in";
-      const ring = container.querySelector(".hero-ring");
-      if (ring) {
-        ring.style.setProperty("--pct", String(pct));
-        const num = ring.querySelector(".hero-ring-num");
-        if (num) num.textContent = pct + "%";
-      }
-    };
-    pagesInput.addEventListener("input", updateLive);
-    countInput.addEventListener("input", updateLive);
-    countInput.addEventListener("change", () => {
-      const total = parseInt(countInput.value, 10);
-      updateDoc(doc(db, "books", book.id), { pageCount: Number.isFinite(total) && total > 0 ? total : null })
-        .catch((err) => {
-          console.error("Failed to save page count:", err);
-          showToast("Couldn’t save the page count — check your connection and try again.");
-        });
-    });
-    pagesInput.addEventListener("change", () => {
-      const read = parseInt(pagesInput.value, 10);
-      if (!Number.isFinite(read) || read < 0) return;
-      // Every saved check-in lands in the progress log — that's what
-      // feeds the reading-velocity stats.
-      updateDoc(doc(db, "books", book.id), {
-        pagesRead: read,
-        progressLog: arrayUnion({ t: Date.now(), p: read })
-      })
-        .catch((err) => {
-          console.error("Failed to save progress:", err);
-          showToast("Couldn’t save your progress — check your connection and try again.");
-        });
-    });
+  if (!isAdmin) return;
 
-    document.getElementById("mark-finished-btn").addEventListener("click", async () => {
-      try {
-        const finishUpdates = {
-          status: "read",
-          progressPercent: 100,
-          readAt: book.readAt ?? Date.now()
-        };
-        if (book.predictedStars == null) {
-          const pred = predictForBook(book);
-          if (pred !== null) finishUpdates.predictedStars = pred;
-        }
-        await updateDoc(doc(db, "books", book.id), finishUpdates);
-        showToast('Marked "' + book.title + '" as finished — add a rating whenever you\u2019re ready.');
-        openBookCard(book.id);
-      } catch (err) {
-        console.error("Failed to mark book as finished:", err);
-        showToast("Couldn’t update the book — check your connection and try again.");
+  const pagesInput = document.getElementById("pages-read-input" + sfx);
+  const countInput = document.getElementById("page-count-input" + sfx);
+  const label = document.getElementById("reading-progress-label" + sfx);
+  const updateLive = () => {
+    const total = parseInt(countInput.value, 10);
+    const read = parseInt(pagesInput.value, 10) || 0;
+    const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((read / total) * 100))) : 0;
+    label.textContent = total > 0 ? pct + "% through · page " + read + " of " + total : read + " pages in";
+    const ring = document.getElementById("hero-ring" + sfx);
+    if (ring) {
+      ring.style.setProperty("--pct", String(pct));
+      const num = ring.querySelector(".hero-ring-num");
+      if (num) num.textContent = pct + "%";
+    }
+  };
+  pagesInput.addEventListener("input", updateLive);
+  countInput.addEventListener("input", updateLive);
+  countInput.addEventListener("change", () => {
+    const total = parseInt(countInput.value, 10);
+    updateDoc(doc(db, "books", book.id), { pageCount: Number.isFinite(total) && total > 0 ? total : null })
+      .catch((err) => {
+        console.error("Failed to save page count:", err);
+        showToast("Couldn’t save the page count — check your connection and try again.");
+      });
+  });
+  pagesInput.addEventListener("change", () => {
+    const read = parseInt(pagesInput.value, 10);
+    if (!Number.isFinite(read) || read < 0) return;
+    // Every saved check-in lands in the progress log — that's what
+    // feeds the reading-velocity stats.
+    updateDoc(doc(db, "books", book.id), {
+      pagesRead: read,
+      progressLog: arrayUnion({ t: Date.now(), p: read })
+    })
+      .catch((err) => {
+        console.error("Failed to save progress:", err);
+        showToast("Couldn’t save your progress — check your connection and try again.");
+      });
+  });
+
+  document.getElementById("mark-finished-btn" + sfx).addEventListener("click", async () => {
+    try {
+      const finishUpdates = {
+        status: "read",
+        progressPercent: 100,
+        readAt: book.readAt ?? Date.now()
+      };
+      if (book.predictedStars == null) {
+        const pred = predictForBook(book);
+        if (pred !== null) finishUpdates.predictedStars = pred;
       }
-    });
+      await updateDoc(doc(db, "books", book.id), finishUpdates);
+      showToast('Marked "' + book.title + '" as finished — add a rating whenever you\u2019re ready.');
+      openBookCard(book.id);
+    } catch (err) {
+      console.error("Failed to mark book as finished:", err);
+      showToast("Couldn’t update the book — check your connection and try again.");
+    }
+  });
+}
+
+// Which carousel slide is on screen — kept between re-renders so a
+// Firestore snapshot updating some other book doesn't snap the hero
+// back to the first slide while you're reading another.
+let currentReadingSlide = 0;
+
+function renderCurrentlyReading() {
+  const container = document.getElementById("reading-content");
+  const reading = allBooks.filter((b) => b.status === "reading");
+
+  if (!reading.length) {
+    container.innerHTML = '<div class="reading-empty"><p>Nothing on the nightstand right now.</p></div>';
+    return;
   }
+
+  // One book: exactly the layout there has always been — no carousel chrome.
+  if (reading.length === 1) {
+    currentReadingSlide = 0;
+    container.innerHTML = readingSlideHtml(reading[0], 0);
+    wireReadingSlide(reading[0], 0);
+    return;
+  }
+
+  // Several: a scroll-snap carousel — swipe with touch or trackpad, use
+  // the on-screen arrows or dots, or focus it and use the arrow keys.
+  container.innerHTML =
+    '<div class="hero-carousel" id="hero-carousel" tabindex="0" aria-roledescription="carousel" aria-label="Books you are currently reading">' +
+      '<div class="hero-track" id="hero-track">' +
+        reading.map((b, i) =>
+          '<section class="hero-slide" aria-label="Book ' + (i + 1) + " of " + reading.length + '">' + readingSlideHtml(b, i) + "</section>"
+        ).join("") +
+      "</div>" +
+      '<button class="hero-nav hero-nav-prev" id="hero-prev" type="button" aria-label="Previous book">‹</button>' +
+      '<button class="hero-nav hero-nav-next" id="hero-next" type="button" aria-label="Next book">›</button>' +
+      '<div class="hero-dots" id="hero-dots">' +
+        reading.map((b, i) =>
+          '<button class="hero-dot' + (i === 0 ? " is-active" : "") + '" type="button" data-idx="' + i + '" aria-label="Show ' + escapeHtml(b.title) + '"></button>'
+        ).join("") +
+      "</div>" +
+    "</div>";
+
+  reading.forEach((b, i) => wireReadingSlide(b, i));
+
+  const carousel = document.getElementById("hero-carousel");
+  const track = document.getElementById("hero-track");
+  const prevBtn = document.getElementById("hero-prev");
+  const nextBtn = document.getElementById("hero-next");
+  const dots = [...container.querySelectorAll(".hero-dot")];
+  const slideCount = reading.length;
+  const smooth = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+
+  const currentIndex = () => Math.max(0, Math.min(slideCount - 1, Math.round(track.scrollLeft / track.clientWidth)));
+  const goTo = (i) => track.scrollTo({ left: i * track.clientWidth, behavior: smooth });
+  const sync = () => {
+    const i = currentIndex();
+    currentReadingSlide = i;
+    dots.forEach((d, di) => d.classList.toggle("is-active", di === i));
+    prevBtn.disabled = i <= 0;
+    nextBtn.disabled = i >= slideCount - 1;
+  };
+
+  let scrollRaf = null;
+  track.addEventListener("scroll", () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      sync();
+    });
+  });
+  prevBtn.addEventListener("click", () => goTo(currentIndex() - 1));
+  nextBtn.addEventListener("click", () => goTo(currentIndex() + 1));
+  dots.forEach((d) => d.addEventListener("click", () => goTo(parseInt(d.dataset.idx, 10))));
+  carousel.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    goTo(currentIndex() + (e.key === "ArrowRight" ? 1 : -1));
+  });
+
+  // Restore the slide that was on screen before this re-render.
+  track.scrollLeft = Math.min(currentReadingSlide, slideCount - 1) * track.clientWidth;
+  sync();
 }
 
 // ------------------------------------------------------------
@@ -656,7 +739,6 @@ function openBookCard(id) {
   // "Total pages" field then fills itself in.
   maybeBackfillPageCount(book);
 
-  document.getElementById("bc-cover").src = resolveCoverUrl(book, "L");
   document.getElementById("bc-cover").alt = `Cover of ${book.title}`;
   document.getElementById("bc-series").textContent = book.series
     ? `${book.series}${book.seriesPosition ? " · Book " + book.seriesPosition : ""}`
